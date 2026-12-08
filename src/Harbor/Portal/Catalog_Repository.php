@@ -409,6 +409,10 @@ class Catalog_Repository {
 	 * catalog from being cached at all. WordPress core encodes emoji in posts the
 	 * same way. decode_4_byte_characters() reverses it on read.
 	 *
+	 * A hex entity the text already held gets one extra "amp;" first, so the
+	 * decoder can tell it apart from the entities written here and give the
+	 * text back exactly as it came.
+	 *
 	 * @since TBD
 	 *
 	 * @param array<array<string, mixed>> $collection The serialized catalog collection.
@@ -420,6 +424,12 @@ class Catalog_Repository {
 			$collection,
 			static function ( &$value ): void {
 				if ( ! is_string( $value ) ) {
+					return;
+				}
+
+				$escaped = preg_replace( '/&((?:amp;)*#x[0-9a-f]{5,6};)/i', '&amp;$1', $value );
+
+				if ( ! is_string( $escaped ) ) {
 					return;
 				}
 
@@ -435,13 +445,11 @@ class Catalog_Repository {
 
 						return sprintf( '&#x%x;', $code_point );
 					},
-					$value
+					$escaped
 				);
 
-				// Null means the string is not valid UTF-8; it is stored as it came.
-				if ( is_string( $encoded ) ) {
-					$value = $encoded;
-				}
+				// Null means the string is not valid UTF-8; its characters are stored as they came.
+				$value = is_string( $encoded ) ? $encoded : $escaped;
 			}
 		);
 
@@ -451,8 +459,10 @@ class Catalog_Repository {
 	/**
 	 * Turn the hex HTML entities of 4-byte characters back into UTF-8 characters.
 	 *
-	 * Entities below U+10000 are left as they are, so HTML in a changelog keeps
-	 * its own escaping.
+	 * Only an entity with no "amp;" was written by encode_4_byte_characters().
+	 * One with an "amp;" was already in the text, and loses the "amp;" the
+	 * encoder added. Entities below U+10000 are left as they are, so HTML in a
+	 * changelog keeps its own escaping.
 	 *
 	 * @since TBD
 	 *
@@ -464,14 +474,18 @@ class Catalog_Repository {
 		array_walk_recursive(
 			$collection,
 			static function ( &$value ): void {
-				if ( ! is_string( $value ) || strpos( $value, '&#x' ) === false ) {
+				if ( ! is_string( $value ) || stripos( $value, '#x' ) === false ) {
 					return;
 				}
 
 				$decoded = preg_replace_callback(
-					'/&#x([0-9a-f]{5,6});/i',
+					'/&(?:amp;)((?:amp;)*#x[0-9a-f]{5,6};)|&#x([0-9a-f]{5,6});/i',
 					static function ( array $entity ): string {
-						$code_point = hexdec( $entity[1] );
+						if ( $entity[1] !== '' ) {
+							return '&' . $entity[1];
+						}
+
+						$code_point = hexdec( $entity[2] );
 
 						if ( $code_point < 0x10000 || $code_point > 0x10FFFF ) {
 							return $entity[0];
