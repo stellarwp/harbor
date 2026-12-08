@@ -1,0 +1,8 @@
+significance: patch
+type: fix
+entry: Prevented the product catalog from failing to save on sites whose options
+  table uses the older utf8 (utf8mb3) character set when the catalog contained
+  an emoji or another 4-byte character, and backed off after a failed save, so
+  Harbor no longer requested the catalog from the licensing portal on every
+  request.
+timestamp: 2026-12-08T17:55:07.556Z
