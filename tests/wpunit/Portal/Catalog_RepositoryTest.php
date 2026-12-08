@@ -292,6 +292,8 @@ final class Catalog_RepositoryTest extends HarborTestCase {
 	}
 
 	/**
+	 * Provides whether a catalog state option already exists before the save.
+	 *
 	 * @return array<string, array{bool}>
 	 */
 	public function option_exists_provider(): array {
@@ -327,17 +329,18 @@ final class Catalog_RepositoryTest extends HarborTestCase {
 		$this->assertSame( $changelog, $cached->get( 'kadence' )->get_features()[0]->get_changelog() );
 	}
 
-	public function test_stored_catalog_keeps_html_entities_below_the_4_byte_range(): void {
-		$changelog = '<p>Fixes &amp; tweaks &#x27;quoted&#x27; &#x1f389;</p>';
-		$client    = $this->makeEmpty( Portal_Client::class, [ 'get_catalog' => $this->make_catalog_with_changelog( $changelog ) ] );
+	public function test_stored_catalog_keeps_the_entities_it_was_given(): void {
+		$this->simulate_utf8mb3_options_table();
+
+		$changelog   = '<p>Fixes &amp; tweaks &#x27;quoted&#x27; &#x1f389; &#X1F389; 🎉</p>';
+		$description = 'Type &#x1f389; for 🎉, or &amp;#x1f389; and &amp;amp;#x1f389; to show the code.';
+		$client      = $this->makeEmpty( Portal_Client::class, [ 'get_catalog' => $this->make_catalog_with_changelog( $changelog, $description ) ] );
 
 		( new Catalog_Repository( $client ) )->refresh();
 
-		$cached = ( new Catalog_Repository( $client ) )->get_cached();
-		$this->assertSame(
-			'<p>Fixes &amp; tweaks &#x27;quoted&#x27; 🎉</p>',
-			$cached->get( 'kadence' )->get_features()[0]->get_changelog()
-		);
+		$feature = ( new Catalog_Repository( $client ) )->get_cached()->get( 'kadence' )->get_features()[0];
+		$this->assertSame( $changelog, $feature->get_changelog() );
+		$this->assertSame( $description, $feature->get_description() );
 	}
 
 	public function test_failed_catalog_save_is_recorded_and_throttles_the_next_fetch(): void {
@@ -428,13 +431,14 @@ final class Catalog_RepositoryTest extends HarborTestCase {
 	}
 
 	/**
-	 * Builds a one-product catalog whose only feature carries the given changelog.
+	 * Builds a minimal catalog around a single feature.
 	 *
-	 * @param string $changelog The feature changelog HTML.
+	 * @param string $changelog   The feature changelog HTML.
+	 * @param string $description The feature's plain-text description.
 	 *
 	 * @return Catalog_Collection
 	 */
-	private function make_catalog_with_changelog( string $changelog ): Catalog_Collection {
+	private function make_catalog_with_changelog( string $changelog, string $description = '' ): Catalog_Collection {
 		return Catalog_Collection::from_array(
 			[
 				[
@@ -447,6 +451,7 @@ final class Catalog_RepositoryTest extends HarborTestCase {
 							'minimum_tier' => 'basic',
 							'name'         => 'Kadence Blocks',
 							'changelog'    => $changelog,
+							'description'  => $description,
 						],
 					],
 				],
