@@ -379,9 +379,10 @@ class Catalog_Repository {
 	/**
 	 * Write the catalog state option, and report whether it now holds that state.
 	 *
-	 * A false result from update_option() means either that the database refused
-	 * the value or that the value was unchanged, so it is checked against the
-	 * stored option before it counts as a failure.
+	 * The update_option() function also returns false when the value is
+	 * unchanged, so an unchanged state is settled before the write, with the
+	 * same comparison update_option() makes. A false result from the write then
+	 * only means the database refused it.
 	 *
 	 * @since TBD
 	 *
@@ -394,11 +395,11 @@ class Catalog_Repository {
 			$state[ self::STATE_KEY_COLLECTION ] = $this->encode_4_byte_characters( $state[ self::STATE_KEY_COLLECTION ] );
 		}
 
-		if ( update_option( self::CATALOG_STATE_OPTION_NAME, $state, false ) ) {
+		if ( maybe_serialize( get_option( self::CATALOG_STATE_OPTION_NAME ) ) === maybe_serialize( $state ) ) {
 			return true;
 		}
 
-		return maybe_serialize( get_option( self::CATALOG_STATE_OPTION_NAME ) ) === maybe_serialize( $state );
+		return update_option( self::CATALOG_STATE_OPTION_NAME, $state, false );
 	}
 
 	/**
@@ -409,9 +410,9 @@ class Catalog_Repository {
 	 * catalog from being cached at all. WordPress core encodes emoji in posts the
 	 * same way. decode_4_byte_characters() reverses it on read.
 	 *
-	 * A hex entity the text already held gets one extra "amp;" first, so the
-	 * decoder can tell it apart from the entities written here and give the
-	 * text back exactly as it came.
+	 * A 5- or 6-digit hex entity the text already held gets one extra "amp;"
+	 * first, so the decoder can tell it apart from the entities written here
+	 * and give the text back exactly as it came.
 	 *
 	 * @since TBD
 	 *
