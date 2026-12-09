@@ -101,6 +101,15 @@ class Catalog_Repository {
 	private $cached_collection;
 
 	/**
+	 * The database error from the most recent refused write of the state option.
+	 *
+	 * @since TBD
+	 *
+	 * @var string
+	 */
+	private string $last_write_error = '';
+
+	/**
 	 * Constructor.
 	 *
 	 * @since 1.0.0
@@ -244,13 +253,11 @@ class Catalog_Repository {
 				return;
 			}
 
-			global $wpdb;
-
 			$error = new WP_Error(
 				Error_Code::STATE_NOT_STORED,
 				sprintf(
 					'The catalog was fetched but could not be saved: %s',
-					$wpdb instanceof wpdb ? $wpdb->last_error : 'the database refused the write.'
+					$this->last_write_error !== '' ? $this->last_write_error : 'the database refused the write.'
 				)
 			);
 
@@ -379,10 +386,12 @@ class Catalog_Repository {
 	/**
 	 * Write the catalog state option, and report whether it now holds that state.
 	 *
-	 * The update_option() function also returns false when the value is
-	 * unchanged, so an unchanged state is settled before the write, with the
-	 * same comparison update_option() makes. A false result from the write then
-	 * only means the database refused it.
+	 * The update_option() function also returns false when the row already
+	 * holds the value, for example when another request stored the same state
+	 * first: MySQL reports no affected rows. Both get_option() and
+	 * update_option() compare against this request's cached copy, which cannot
+	 * see that write, so a false result is checked against the row in the
+	 * database before it counts as a refusal.
 	 *
 	 * @since TBD
 	 *
@@ -395,11 +404,56 @@ class Catalog_Repository {
 			$state[ self::STATE_KEY_COLLECTION ] = $this->encode_4_byte_characters( $state[ self::STATE_KEY_COLLECTION ] );
 		}
 
+		$this->last_write_error = '';
+
 		if ( maybe_serialize( get_option( self::CATALOG_STATE_OPTION_NAME ) ) === maybe_serialize( $state ) ) {
 			return true;
 		}
 
-		return update_option( self::CATALOG_STATE_OPTION_NAME, $state, false );
+		if ( update_option( self::CATALOG_STATE_OPTION_NAME, $state, false ) ) {
+			return true;
+		}
+
+		global $wpdb;
+
+		if ( ! $wpdb instanceof wpdb ) {
+			return false;
+		}
+
+		// Reading the row below runs a query, which clears the error of the refused write.
+		$this->last_write_error = $wpdb->last_error;
+
+		$this->forget_cached_option();
+
+		if ( maybe_serialize( get_option( self::CATALOG_STATE_OPTION_NAME ) ) !== maybe_serialize( $state ) ) {
+			return false;
+		}
+
+		$this->last_write_error = '';
+
+		return true;
+	}
+
+	/**
+	 * Drop this request's cached copy of the state option, so the next
+	 * get_option() call reads the row from the database.
+	 *
+	 * The option is not autoloaded, so it is cached on its own key, or in
+	 * notoptions when it did not exist when it was last read.
+	 *
+	 * @since TBD
+	 *
+	 * @return void
+	 */
+	private function forget_cached_option(): void {
+		wp_cache_delete( self::CATALOG_STATE_OPTION_NAME, 'options' );
+
+		$notoptions = wp_cache_get( 'notoptions', 'options' );
+
+		if ( is_array( $notoptions ) && isset( $notoptions[ self::CATALOG_STATE_OPTION_NAME ] ) ) {
+			unset( $notoptions[ self::CATALOG_STATE_OPTION_NAME ] );
+			wp_cache_set( 'notoptions', $notoptions, 'options' );
+		}
 	}
 
 	/**
