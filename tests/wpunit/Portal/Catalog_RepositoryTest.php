@@ -291,6 +291,158 @@ final class Catalog_RepositoryTest extends HarborTestCase {
 		$this->assertNull( $this->repository->get_last_error() );
 	}
 
+	/**
+	 * Provides whether a catalog state option already exists before the save.
+	 *
+	 * @return array<string, array{bool}>
+	 */
+	public function option_exists_provider(): array {
+		return [
+			'first save (INSERT)'     => [ false ],
+			'existing state (UPDATE)' => [ true ],
+		];
+	}
+
+	/**
+	 * @dataProvider option_exists_provider
+	 *
+	 * @param bool $option_exists Whether a state option is already stored before the save.
+	 */
+	public function test_catalog_with_4_byte_characters_persists_when_options_table_is_utf8mb3( bool $option_exists ): void {
+		if ( $option_exists ) {
+			$this->repository->set_catalog( new WP_Error( Error_Code::INVALID_RESPONSE, 'API failure' ) );
+		}
+
+		$this->simulate_utf8mb3_options_table();
+
+		$changelog = '<ul><li>New release 🎉 with a 𝄞 clef</li></ul>';
+		$client    = $this->makeEmpty( Portal_Client::class, [ 'get_catalog' => $this->make_catalog_with_changelog( $changelog ) ] );
+
+		( new Catalog_Repository( $client ) )->refresh();
+
+		$state = get_option( Catalog_Repository::CATALOG_STATE_OPTION_NAME );
+		$this->assertIsArray( $state );
+		$this->assertIsArray( $state['collection'] );
+
+		$cached = ( new Catalog_Repository( $client ) )->get_cached();
+		$this->assertInstanceOf( Catalog_Collection::class, $cached );
+		$this->assertSame( $changelog, $cached->get( 'kadence' )->get_features()[0]->get_changelog() );
+	}
+
+	public function test_stored_catalog_keeps_the_entities_it_was_given(): void {
+		$this->simulate_utf8mb3_options_table();
+
+		$changelog   = '<p>Fixes &amp; tweaks &#x27;quoted&#x27; &#x1f389; &#X1F389; 🎉</p>';
+		$description = 'Type &#x1f389; for 🎉, or &amp;#x1f389; and &amp;amp;#x1f389; to show the code.';
+		$client      = $this->makeEmpty( Portal_Client::class, [ 'get_catalog' => $this->make_catalog_with_changelog( $changelog, $description ) ] );
+
+		( new Catalog_Repository( $client ) )->refresh();
+
+		$feature = ( new Catalog_Repository( $client ) )->get_cached()->get( 'kadence' )->get_features()[0];
+		$this->assertSame( $changelog, $feature->get_changelog() );
+		$this->assertSame( $description, $feature->get_description() );
+	}
+
+	public function test_failed_catalog_save_is_recorded_and_throttles_the_next_fetch(): void {
+		$this->simulate_utf8mb3_options_table();
+
+		$calls  = 0;
+		$client = $this->makeEmpty(
+			Portal_Client::class,
+			[
+				'get_catalog' => function () use ( &$calls ) {
+					++$calls;
+
+					// wpdb strips the invalid UTF-8 byte, and refuses a write whose value it had to change.
+					return $this->make_catalog_with_changelog( "Broken \xFF byte" );
+				},
+			]
+		);
+
+		$result = ( new Catalog_Repository( $client ) )->get();
+
+		$this->assertInstanceOf( Catalog_Collection::class, $result );
+		$this->assertSame( 1, $calls );
+
+		$repository = new Catalog_Repository( $client );
+		$this->assertSame( Error_Code::STATE_NOT_STORED, $repository->get_last_error()->get_error_code() );
+		$this->assertNotNull( $repository->get_last_failure_at() );
+
+		$throttled = $repository->get();
+
+		$this->assertInstanceOf( WP_Error::class, $throttled );
+		$this->assertSame( Error_Code::STATE_NOT_STORED, $throttled->get_error_code() );
+		$this->assertSame( 1, $calls );
+	}
+
+	public function test_saving_an_unchanged_catalog_is_not_reported_as_a_failure(): void {
+		// A fixed clock makes the second save byte-identical, so update_option() returns false.
+		$this->set_fn_return( 'time', 1000000 );
+
+		$this->repository->refresh();
+		$this->repository->refresh();
+
+		$this->assertNull( $this->repository->get_last_error() );
+		$this->assertNull( $this->repository->get_last_failure_at() );
+	}
+
+	/**
+	 * @dataProvider option_exists_provider
+	 *
+	 * @param bool $option_exists Whether a state option is already stored before the save.
+	 */
+	public function test_catalog_another_request_stored_first_is_not_reported_as_a_failure( bool $option_exists ): void {
+		global $wpdb;
+
+		if ( $option_exists ) {
+			$this->set_fn_return( 'time', 999000 );
+			$this->repository->set_catalog( $this->make_catalog_with_changelog( 'Previous release' ) );
+		}
+
+		// A fixed clock lets this request build the same state as the request that stores it first.
+		$this->set_fn_return( 'time', 1000000 );
+
+		// Load the option into this request's cache before the other request writes.
+		$this->repository->get_last_success_at();
+
+		// The other request stores the identical row directly, so this request's cache still holds the old value.
+		$store_first = static function ( $value ) use ( $wpdb, &$store_first ) {
+			remove_filter( 'pre_update_option_' . Catalog_Repository::CATALOG_STATE_OPTION_NAME, $store_first );
+
+			$wpdb->query(
+				$wpdb->prepare(
+					"INSERT INTO `{$wpdb->options}` (`option_name`, `option_value`, `autoload`) VALUES (%s, %s, %s) ON DUPLICATE KEY UPDATE `option_value` = VALUES(`option_value`), `autoload` = VALUES(`autoload`)",
+					Catalog_Repository::CATALOG_STATE_OPTION_NAME,
+					maybe_serialize( $value ),
+					'off'
+				)
+			);
+
+			return $value;
+		};
+		add_filter( 'pre_update_option_' . Catalog_Repository::CATALOG_STATE_OPTION_NAME, $store_first );
+
+		$result = $this->repository->refresh();
+
+		$this->assertInstanceOf( Catalog_Collection::class, $result );
+		$this->assertNull( $this->repository->get_last_error() );
+		$this->assertSame( 1000000, $this->repository->get_last_success_at() );
+
+		$stored = maybe_unserialize(
+			$wpdb->get_var(
+				$wpdb->prepare(
+					"SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s",
+					Catalog_Repository::CATALOG_STATE_OPTION_NAME
+				)
+			)
+		);
+		$this->assertIsArray( $stored );
+		$this->assertIsArray( $stored['collection'] );
+		$this->assertCount( 4, $stored['collection'] );
+		$this->assertSame( 1000000, $stored['last_success_at'] );
+		$this->assertNull( $stored['last_error'] );
+	}
+
 	public function test_refresh_clears_and_refetches(): void {
 		$stale = [
 			'collection'      => [
@@ -314,5 +466,53 @@ final class Catalog_RepositoryTest extends HarborTestCase {
 
 		$this->assertNotNull( $result->get( 'kadence' ) );
 		$this->assertNull( $result->get( 'stale-product' ) );
+	}
+
+	/**
+	 * Makes wpdb treat the options table as utf8mb3, which cannot store 4-byte characters.
+	 *
+	 * Both filters are needed: add_option() runs a raw INSERT, checked against the table
+	 * charset, while update_option() goes through wpdb::update(), checked per column.
+	 *
+	 * @return void
+	 */
+	private function simulate_utf8mb3_options_table(): void {
+		global $wpdb;
+
+		$as_utf8mb3 = static function ( $charset, $table ) use ( $wpdb ) {
+			return $table === $wpdb->options ? 'utf8' : $charset;
+		};
+
+		add_filter( 'pre_get_table_charset', $as_utf8mb3, 10, 2 );
+		add_filter( 'pre_get_col_charset', $as_utf8mb3, 10, 2 );
+	}
+
+	/**
+	 * Builds a minimal catalog around a single feature.
+	 *
+	 * @param string $changelog   The feature changelog HTML.
+	 * @param string $description The feature's plain-text description.
+	 *
+	 * @return Catalog_Collection
+	 */
+	private function make_catalog_with_changelog( string $changelog, string $description = '' ): Catalog_Collection {
+		return Catalog_Collection::from_array(
+			[
+				[
+					'product_slug' => 'kadence',
+					'tiers'        => [],
+					'features'     => [
+						[
+							'slug'         => 'kadence-blocks',
+							'kind'         => 'plugin',
+							'minimum_tier' => 'basic',
+							'name'         => 'Kadence Blocks',
+							'changelog'    => $changelog,
+							'description'  => $description,
+						],
+					],
+				],
+			]
+		);
 	}
 }

@@ -26,4 +26,13 @@ final class Error_Code {
 	 * @var string
 	 */
 	public const INVALID_RESPONSE = 'lw-harbor-catalog-invalid-response';
+
+	/**
+	 * The catalog was fetched, but the database refused to store it.
+	 *
+	 * @since TBD
+	 *
+	 * @var string
+	 */
+	public const STATE_NOT_STORED = 'lw-harbor-catalog-state-not-stored';
 }

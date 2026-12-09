@@ -6,6 +6,7 @@ use LiquidWeb\Harbor\Portal\Clients\Portal_Client;
 use LiquidWeb\Harbor\Traits\With_Debugging;
 use LiquidWeb\Harbor\Traits\With_Error_Throttle;
 use WP_Error;
+use wpdb;
 
 /**
  * Option-backed repository for the product catalog.
@@ -31,6 +32,8 @@ class Catalog_Repository {
 	 * Stores an associative array with four keys:
 	 *   - collection      (array|null)     Catalog_Collection::to_array() from the last
 	 *                                     successful API fetch, or null if never fetched.
+	 *                                     Its 4-byte characters are stored as hex HTML
+	 *                                     entities, so a utf8mb3 table can hold it.
 	 *   - last_success_at (int|null)      Unix timestamp of the last successful fetch.
 	 *   - last_failure_at (int|null)      Unix timestamp of the most recent failed fetch,
 	 *                                     or null if no failure has occurred.
@@ -96,6 +99,15 @@ class Catalog_Repository {
 	 * @var Catalog_Collection|null
 	 */
 	private $cached_collection;
+
+	/**
+	 * The database error from the most recent refused write of the state option.
+	 *
+	 * @since TBD
+	 *
+	 * @var string
+	 */
+	private string $last_write_error = '';
 
 	/**
 	 * Constructor.
@@ -215,7 +227,13 @@ class Catalog_Repository {
 	 * existing collection is preserved so callers can still use the last
 	 * known-good catalog.
 	 *
+	 * When the database refuses a collection, the refusal is stored as a
+	 * failure instead, so the error throttle stops other requests from
+	 * fetching the catalog again right away. The collection stays in memory
+	 * for the current request.
+	 *
 	 * @since 1.0.0
+	 * @since TBD Records a collection the database refused as a failure.
 	 *
 	 * @param Catalog_Collection|WP_Error $data The catalog or fetch error to store.
 	 *
@@ -230,7 +248,21 @@ class Catalog_Repository {
 			$state[ self::STATE_KEY_LAST_SUCCESS_AT ] = time();
 			$state[ self::STATE_KEY_LAST_ERROR ]      = null;
 			$state[ self::STATE_KEY_LAST_FAILURE_AT ] = null;
-			update_option( self::CATALOG_STATE_OPTION_NAME, $state, false );
+
+			if ( $this->write_catalog_state( $state ) ) {
+				return;
+			}
+
+			$error = new WP_Error(
+				Error_Code::STATE_NOT_STORED,
+				sprintf(
+					'The catalog was fetched but could not be saved: %s',
+					$this->last_write_error !== '' ? $this->last_write_error : 'the database refused the write.'
+				)
+			);
+
+			static::debug_log_wp_error( $error, 'Catalog save failed' );
+			$this->record_failure( $error );
 
 			return;
 		}
@@ -238,10 +270,7 @@ class Catalog_Repository {
 		$this->cached_collection = null;
 
 		if ( is_wp_error( $data ) ) {
-			$state                                    = $this->read_catalog_state();
-			$state[ self::STATE_KEY_LAST_ERROR ]      = $data;
-			$state[ self::STATE_KEY_LAST_FAILURE_AT ] = time();
-			update_option( self::CATALOG_STATE_OPTION_NAME, $state, false );
+			$this->record_failure( $data );
 		}
 	}
 
@@ -320,8 +349,9 @@ class Catalog_Repository {
 
 		$collection = null;
 		if ( isset( $raw[ self::STATE_KEY_COLLECTION ] ) && is_array( $raw[ self::STATE_KEY_COLLECTION ] ) ) {
-			/** @var array<array<string, mixed>> $collection */
-			$collection = $raw[ self::STATE_KEY_COLLECTION ];
+			/** @var array<array<string, mixed>> $stored */
+			$stored     = $raw[ self::STATE_KEY_COLLECTION ];
+			$collection = $this->decode_4_byte_characters( $stored );
 		}
 
 		$last_success_at = isset( $raw[ self::STATE_KEY_LAST_SUCCESS_AT ] ) && is_int( $raw[ self::STATE_KEY_LAST_SUCCESS_AT ] ) ? $raw[ self::STATE_KEY_LAST_SUCCESS_AT ] : null;
@@ -334,5 +364,202 @@ class Catalog_Repository {
 			self::STATE_KEY_LAST_FAILURE_AT => $last_failure_at,
 			self::STATE_KEY_LAST_ERROR      => $last_error,
 		];
+	}
+
+	/**
+	 * Store a failed attempt, keeping the last known-good collection.
+	 *
+	 * @since TBD
+	 *
+	 * @param WP_Error $error The error to store as the last failure.
+	 *
+	 * @return void
+	 */
+	private function record_failure( WP_Error $error ): void {
+		$state                                    = $this->read_catalog_state();
+		$state[ self::STATE_KEY_LAST_ERROR ]      = $error;
+		$state[ self::STATE_KEY_LAST_FAILURE_AT ] = time();
+
+		$this->write_catalog_state( $state );
+	}
+
+	/**
+	 * Write the catalog state option, and report whether it now holds that state.
+	 *
+	 * The update_option() function also returns false when the row already
+	 * holds the value, for example when another request stored the same state
+	 * first: MySQL reports no affected rows. Both get_option() and
+	 * update_option() compare against this request's cached copy, which cannot
+	 * see that write, so a false result is checked against the row in the
+	 * database before it counts as a refusal.
+	 *
+	 * @since TBD
+	 *
+	 * @param array{collection: array<array<string,mixed>>|null, last_success_at: int|null, last_failure_at: int|null, last_error: WP_Error|null} $state The state to store.
+	 *
+	 * @return bool Whether the option holds the given state.
+	 */
+	private function write_catalog_state( array $state ): bool {
+		if ( is_array( $state[ self::STATE_KEY_COLLECTION ] ) ) {
+			$state[ self::STATE_KEY_COLLECTION ] = $this->encode_4_byte_characters( $state[ self::STATE_KEY_COLLECTION ] );
+		}
+
+		$this->last_write_error = '';
+
+		if ( maybe_serialize( get_option( self::CATALOG_STATE_OPTION_NAME ) ) === maybe_serialize( $state ) ) {
+			return true;
+		}
+
+		if ( update_option( self::CATALOG_STATE_OPTION_NAME, $state, false ) ) {
+			return true;
+		}
+
+		global $wpdb;
+
+		if ( ! $wpdb instanceof wpdb ) {
+			return false;
+		}
+
+		// Reading the row below runs a query, which clears the error of the refused write.
+		$this->last_write_error = $wpdb->last_error;
+
+		$this->forget_cached_option();
+
+		if ( maybe_serialize( get_option( self::CATALOG_STATE_OPTION_NAME ) ) !== maybe_serialize( $state ) ) {
+			return false;
+		}
+
+		$this->last_write_error = '';
+
+		return true;
+	}
+
+	/**
+	 * Drop this request's cached copy of the state option, so the next
+	 * get_option() call reads the row from the database.
+	 *
+	 * The option is not autoloaded, so it is cached on its own key, or in
+	 * notoptions when it did not exist when it was last read.
+	 *
+	 * @since TBD
+	 *
+	 * @return void
+	 */
+	private function forget_cached_option(): void {
+		wp_cache_delete( self::CATALOG_STATE_OPTION_NAME, 'options' );
+
+		$notoptions = wp_cache_get( 'notoptions', 'options' );
+
+		if ( is_array( $notoptions ) && isset( $notoptions[ self::CATALOG_STATE_OPTION_NAME ] ) ) {
+			unset( $notoptions[ self::CATALOG_STATE_OPTION_NAME ] );
+			wp_cache_set( 'notoptions', $notoptions, 'options' );
+		}
+	}
+
+	/**
+	 * Replace every 4-byte UTF-8 character in the collection's strings with a hex HTML entity.
+	 *
+	 * A utf8mb3 options table cannot store 4-byte characters, and wpdb refuses the
+	 * whole write when it meets one: one emoji in a changelog would keep the
+	 * catalog from being cached at all. WordPress core encodes emoji in posts the
+	 * same way. decode_4_byte_characters() reverses it on read.
+	 *
+	 * A 5- or 6-digit hex entity the text already held gets one extra "amp;"
+	 * first, so the decoder can tell it apart from the entities written here
+	 * and give the text back exactly as it came.
+	 *
+	 * @since TBD
+	 *
+	 * @param array<array<string, mixed>> $collection The serialized catalog collection.
+	 *
+	 * @return array<array<string, mixed>> The collection with 4-byte characters encoded.
+	 */
+	private function encode_4_byte_characters( array $collection ): array {
+		array_walk_recursive(
+			$collection,
+			static function ( &$value ): void {
+				if ( ! is_string( $value ) ) {
+					return;
+				}
+
+				$escaped = preg_replace( '/&((?:amp;)*#x[0-9a-f]{5,6};)/i', '&amp;$1', $value );
+
+				if ( ! is_string( $escaped ) ) {
+					return;
+				}
+
+				$encoded = preg_replace_callback(
+					'/[\x{10000}-\x{10FFFF}]/u',
+					static function ( array $character ): string {
+						$bytes = $character[0];
+
+						$code_point = ( ( ord( $bytes[0] ) & 0x07 ) << 18 )
+							| ( ( ord( $bytes[1] ) & 0x3F ) << 12 )
+							| ( ( ord( $bytes[2] ) & 0x3F ) << 6 )
+							| ( ord( $bytes[3] ) & 0x3F );
+
+						return sprintf( '&#x%x;', $code_point );
+					},
+					$escaped
+				);
+
+				// Null means the string is not valid UTF-8; its characters are stored as they came.
+				$value = is_string( $encoded ) ? $encoded : $escaped;
+			}
+		);
+
+		return $collection;
+	}
+
+	/**
+	 * Turn the hex HTML entities of 4-byte characters back into UTF-8 characters.
+	 *
+	 * Only an entity with no "amp;" was written by encode_4_byte_characters().
+	 * One with an "amp;" was already in the text, and loses the "amp;" the
+	 * encoder added. Entities below U+10000 are left as they are, so HTML in a
+	 * changelog keeps its own escaping.
+	 *
+	 * @since TBD
+	 *
+	 * @param array<array<string, mixed>> $collection The stored catalog collection.
+	 *
+	 * @return array<array<string, mixed>> The collection with 4-byte characters restored.
+	 */
+	private function decode_4_byte_characters( array $collection ): array {
+		array_walk_recursive(
+			$collection,
+			static function ( &$value ): void {
+				if ( ! is_string( $value ) || stripos( $value, '#x' ) === false ) {
+					return;
+				}
+
+				$decoded = preg_replace_callback(
+					'/&(?:amp;)((?:amp;)*#x[0-9a-f]{5,6};)|&#x([0-9a-f]{5,6});/i',
+					static function ( array $entity ): string {
+						if ( $entity[1] !== '' ) {
+							return '&' . $entity[1];
+						}
+
+						$code_point = hexdec( $entity[2] );
+
+						if ( $code_point < 0x10000 || $code_point > 0x10FFFF ) {
+							return $entity[0];
+						}
+
+						return chr( 0xF0 | ( $code_point >> 18 ) )
+							. chr( 0x80 | ( ( $code_point >> 12 ) & 0x3F ) )
+							. chr( 0x80 | ( ( $code_point >> 6 ) & 0x3F ) )
+							. chr( 0x80 | ( $code_point & 0x3F ) );
+					},
+					$value
+				);
+
+				if ( is_string( $decoded ) ) {
+					$value = $decoded;
+				}
+			}
+		);
+
+		return $collection;
 	}
 }
