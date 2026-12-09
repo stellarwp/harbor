@@ -170,7 +170,7 @@ class Feature_Manager_Page {
 		// Load asset file for dependencies and version.
 		$asset_file = $plugin_root_dir . '/' . $build_dir . '/index.asset.php';
 
-		/** @var array{dependencies: array<string>, version: string} $asset_data */
+		/** @var array{dependencies: array<non-empty-string>, version: string} $asset_data */
 		$asset_data = file_exists( $asset_file ) ? require $asset_file : [
 			'dependencies' => [],
 			'version'      => null,

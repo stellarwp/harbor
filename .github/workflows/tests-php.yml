@@ -108,9 +108,6 @@ jobs:
       - name: Show WordPress version
         run: ${SLIC_BIN} wp core version
 
-      - name: Update installed WordPress themes
-        run: ${SLIC_BIN} wp theme update --all
-
       - name: Build codeception
         run: ${SLIC_BIN} cc build
 
