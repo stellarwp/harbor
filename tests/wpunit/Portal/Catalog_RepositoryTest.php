@@ -386,6 +386,63 @@ final class Catalog_RepositoryTest extends HarborTestCase {
 		$this->assertNull( $this->repository->get_last_failure_at() );
 	}
 
+	/**
+	 * @dataProvider option_exists_provider
+	 *
+	 * @param bool $option_exists Whether a state option is already stored before the save.
+	 */
+	public function test_catalog_another_request_stored_first_is_not_reported_as_a_failure( bool $option_exists ): void {
+		global $wpdb;
+
+		if ( $option_exists ) {
+			$this->set_fn_return( 'time', 999000 );
+			$this->repository->set_catalog( $this->make_catalog_with_changelog( 'Previous release' ) );
+		}
+
+		// A fixed clock lets this request build the same state as the request that stores it first.
+		$this->set_fn_return( 'time', 1000000 );
+
+		// Load the option into this request's cache before the other request writes.
+		$this->repository->get_last_success_at();
+
+		// The other request stores the identical row directly, so this request's cache still holds the old value.
+		$store_first = static function ( $value ) use ( $wpdb, &$store_first ) {
+			remove_filter( 'pre_update_option_' . Catalog_Repository::CATALOG_STATE_OPTION_NAME, $store_first );
+
+			$wpdb->query(
+				$wpdb->prepare(
+					"INSERT INTO `{$wpdb->options}` (`option_name`, `option_value`, `autoload`) VALUES (%s, %s, %s) ON DUPLICATE KEY UPDATE `option_value` = VALUES(`option_value`), `autoload` = VALUES(`autoload`)",
+					Catalog_Repository::CATALOG_STATE_OPTION_NAME,
+					maybe_serialize( $value ),
+					'off'
+				)
+			);
+
+			return $value;
+		};
+		add_filter( 'pre_update_option_' . Catalog_Repository::CATALOG_STATE_OPTION_NAME, $store_first );
+
+		$result = $this->repository->refresh();
+
+		$this->assertInstanceOf( Catalog_Collection::class, $result );
+		$this->assertNull( $this->repository->get_last_error() );
+		$this->assertSame( 1000000, $this->repository->get_last_success_at() );
+
+		$stored = maybe_unserialize(
+			$wpdb->get_var(
+				$wpdb->prepare(
+					"SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s",
+					Catalog_Repository::CATALOG_STATE_OPTION_NAME
+				)
+			)
+		);
+		$this->assertIsArray( $stored );
+		$this->assertIsArray( $stored['collection'] );
+		$this->assertCount( 4, $stored['collection'] );
+		$this->assertSame( 1000000, $stored['last_success_at'] );
+		$this->assertNull( $stored['last_error'] );
+	}
+
 	public function test_refresh_clears_and_refetches(): void {
 		$stale = [
 			'collection'      => [
