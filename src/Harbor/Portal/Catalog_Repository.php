@@ -103,7 +103,7 @@ class Catalog_Repository {
 	/**
 	 * The database error from the most recent refused write of the state option.
 	 *
-	 * @since TBD
+	 * @since 2.0.5
 	 *
 	 * @var string
 	 */
@@ -233,7 +233,7 @@ class Catalog_Repository {
 	 * for the current request.
 	 *
 	 * @since 1.0.0
-	 * @since TBD Records a collection the database refused as a failure.
+	 * @since 2.0.5 Records a collection the database refused as a failure.
 	 *
 	 * @param Catalog_Collection|WP_Error $data The catalog or fetch error to store.
 	 *
@@ -369,7 +369,7 @@ class Catalog_Repository {
 	/**
 	 * Store a failed attempt, keeping the last known-good collection.
 	 *
-	 * @since TBD
+	 * @since 2.0.5
 	 *
 	 * @param WP_Error $error The error to store as the last failure.
 	 *
@@ -393,7 +393,7 @@ class Catalog_Repository {
 	 * see that write, so a false result is checked against the row in the
 	 * database before it counts as a refusal.
 	 *
-	 * @since TBD
+	 * @since 2.0.5
 	 *
 	 * @param array{collection: array<array<string,mixed>>|null, last_success_at: int|null, last_failure_at: int|null, last_error: WP_Error|null} $state The state to store.
 	 *
@@ -441,7 +441,7 @@ class Catalog_Repository {
 	 * The option is not autoloaded, so it is cached on its own key, or in
 	 * notoptions when it did not exist when it was last read.
 	 *
-	 * @since TBD
+	 * @since 2.0.5
 	 *
 	 * @return void
 	 */
@@ -468,7 +468,7 @@ class Catalog_Repository {
 	 * first, so the decoder can tell it apart from the entities written here
 	 * and give the text back exactly as it came.
 	 *
-	 * @since TBD
+	 * @since 2.0.5
 	 *
 	 * @param array<array<string, mixed>> $collection The serialized catalog collection.
 	 *
@@ -519,7 +519,7 @@ class Catalog_Repository {
 	 * encoder added. Entities below U+10000 are left as they are, so HTML in a
 	 * changelog keeps its own escaping.
 	 *
-	 * @since TBD
+	 * @since 2.0.5
 	 *
 	 * @param array<array<string, mixed>> $collection The stored catalog collection.
 	 *

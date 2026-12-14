@@ -30,7 +30,7 @@ final class Error_Code {
 	/**
 	 * The catalog was fetched, but the database refused to store it.
 	 *
-	 * @since TBD
+	 * @since 2.0.5
 	 *
 	 * @var string
 	 */
