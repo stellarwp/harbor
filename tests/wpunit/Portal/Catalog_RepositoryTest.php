@@ -343,6 +343,38 @@ final class Catalog_RepositoryTest extends HarborTestCase {
 		$this->assertSame( $description, $feature->get_description() );
 	}
 
+	public function test_catalog_stored_before_entity_encoding_is_read_as_stored(): void {
+		$changelog   = '<p>Fixes &amp; tweaks &#x1f389; 🎉</p>';
+		$description = 'Type &amp;#x1f389; and &amp;amp;#x1f389; to show the code.';
+
+		// A row written before 2.0.5: the collection as it came, with no encoding marker.
+		update_option(
+			Catalog_Repository::CATALOG_STATE_OPTION_NAME,
+			[
+				'collection'      => $this->make_catalog_with_changelog( $changelog, $description )->to_array(),
+				'last_success_at' => 1000000,
+				'last_failure_at' => null,
+				'last_error'      => null,
+			],
+			false
+		);
+
+		$feature = ( new Catalog_Repository( $this->makeEmpty( Portal_Client::class ) ) )->get_cached()->get( 'kadence' )->get_features()[0];
+		$this->assertSame( $changelog, $feature->get_changelog() );
+		$this->assertSame( $description, $feature->get_description() );
+
+		// Writing that state again stores it encoded and marked, and it still reads back unchanged.
+		$this->set_fn_return( 'time', 1000060 );
+		( new Catalog_Repository( $this->makeEmpty( Portal_Client::class ) ) )->set_catalog( new WP_Error( Error_Code::INVALID_RESPONSE, 'API failure' ) );
+
+		$state = get_option( Catalog_Repository::CATALOG_STATE_OPTION_NAME );
+		$this->assertTrue( $state['collection_encoded'] );
+
+		$feature = ( new Catalog_Repository( $this->makeEmpty( Portal_Client::class ) ) )->get_cached()->get( 'kadence' )->get_features()[0];
+		$this->assertSame( $changelog, $feature->get_changelog() );
+		$this->assertSame( $description, $feature->get_description() );
+	}
+
 	public function test_failed_catalog_save_is_recorded_and_throttles_the_next_fetch(): void {
 		$this->simulate_utf8mb3_options_table();
 

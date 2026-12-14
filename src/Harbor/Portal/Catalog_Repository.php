@@ -29,16 +29,19 @@ class Catalog_Repository {
 	/**
 	 * Option name for the catalog state envelope.
 	 *
-	 * Stores an associative array with four keys:
-	 *   - collection      (array|null)     Catalog_Collection::to_array() from the last
-	 *                                     successful API fetch, or null if never fetched.
-	 *                                     Its 4-byte characters are stored as hex HTML
-	 *                                     entities, so a utf8mb3 table can hold it.
-	 *   - last_success_at (int|null)      Unix timestamp of the last successful fetch.
-	 *   - last_failure_at (int|null)      Unix timestamp of the most recent failed fetch,
-	 *                                     or null if no failure has occurred.
-	 *   - last_error      (WP_Error|null) Error from the most recent failed attempt, or
-	 *                                     null when the last fetch succeeded.
+	 * Stores an associative array with these keys:
+	 *   - collection         (array|null)     Catalog_Collection::to_array() from the last
+	 *                                        successful API fetch, or null if never fetched.
+	 *                                        Its 4-byte characters are stored as hex HTML
+	 *                                        entities, so a utf8mb3 table can hold it.
+	 *   - collection_encoded (bool)           True when collection was stored with those
+	 *                                        entities. Absent from rows written before
+	 *                                        2.0.5, whose collection is read as stored.
+	 *   - last_success_at    (int|null)      Unix timestamp of the last successful fetch.
+	 *   - last_failure_at    (int|null)      Unix timestamp of the most recent failed fetch,
+	 *                                        or null if no failure has occurred.
+	 *   - last_error         (WP_Error|null) Error from the most recent failed attempt, or
+	 *                                        null when the last fetch succeeded.
 	 *
 	 * @since 1.0.0
 	 *
@@ -54,6 +57,15 @@ class Catalog_Repository {
 	 * @var string
 	 */
 	private const STATE_KEY_COLLECTION = 'collection';
+
+	/**
+	 * State envelope key that marks a collection stored with its 4-byte characters encoded.
+	 *
+	 * @since 2.0.5
+	 *
+	 * @var string
+	 */
+	private const STATE_KEY_COLLECTION_ENCODED = 'collection_encoded';
 
 	/**
 	 * State envelope key for the last successful fetch timestamp.
@@ -350,8 +362,10 @@ class Catalog_Repository {
 		$collection = null;
 		if ( isset( $raw[ self::STATE_KEY_COLLECTION ] ) && is_array( $raw[ self::STATE_KEY_COLLECTION ] ) ) {
 			/** @var array<array<string, mixed>> $stored */
-			$stored     = $raw[ self::STATE_KEY_COLLECTION ];
-			$collection = $this->decode_4_byte_characters( $stored );
+			$stored = $raw[ self::STATE_KEY_COLLECTION ];
+
+			// A row written before 2.0.5 holds the collection as it came, entities included.
+			$collection = empty( $raw[ self::STATE_KEY_COLLECTION_ENCODED ] ) ? $stored : $this->decode_4_byte_characters( $stored );
 		}
 
 		$last_success_at = isset( $raw[ self::STATE_KEY_LAST_SUCCESS_AT ] ) && is_int( $raw[ self::STATE_KEY_LAST_SUCCESS_AT ] ) ? $raw[ self::STATE_KEY_LAST_SUCCESS_AT ] : null;
@@ -401,7 +415,8 @@ class Catalog_Repository {
 	 */
 	private function write_catalog_state( array $state ): bool {
 		if ( is_array( $state[ self::STATE_KEY_COLLECTION ] ) ) {
-			$state[ self::STATE_KEY_COLLECTION ] = $this->encode_4_byte_characters( $state[ self::STATE_KEY_COLLECTION ] );
+			$state[ self::STATE_KEY_COLLECTION ]         = $this->encode_4_byte_characters( $state[ self::STATE_KEY_COLLECTION ] );
+			$state[ self::STATE_KEY_COLLECTION_ENCODED ] = true;
 		}
 
 		$this->last_write_error = '';
