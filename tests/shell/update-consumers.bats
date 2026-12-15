@@ -212,3 +212,26 @@ remote_file() {
 	[[ "$output" == *"impress-org/givewp: failed"* ]]
 	run ! grep -q "gh pr" "$STUB_LOG"
 }
+
+@test "gives two packages in one repo their own branch and PR" {
+	local work="$TEST_DIR/work/two-packages"
+	git init --quiet -b main "$work"
+	for pkg in packages/a packages/b; do
+		mkdir -p "$work/$pkg"
+		printf '{"require":{"stellarwp/harbor":"^1.6"}}\n' > "$work/$pkg/composer.json"
+		printf 'locked 1.6\n' > "$work/$pkg/composer.lock"
+	done
+	git -C "$work" add .
+	git -C "$work" commit --quiet -m init
+	rm -rf "$REMOTES/stellarwp-memberdash.git"
+	git clone --quiet --bare "$work" "$REMOTES/stellarwp-memberdash.git"
+
+	run "$SCRIPT" 1.7.0 -y stellarwp/memberdash:packages/a stellarwp/memberdash:packages/b
+	[ "$status" -eq 0 ]
+	[[ "$(remote_file stellarwp/memberdash packages/a/composer.json "$BRANCH-packages-a")" == *'"^1.7.0"'* ]]
+	[[ "$(remote_file stellarwp/memberdash packages/b/composer.json "$BRANCH-packages-a")" == *'"^1.6"'* ]]
+	[[ "$(remote_file stellarwp/memberdash packages/b/composer.json "$BRANCH-packages-b")" == *'"^1.7.0"'* ]]
+	[[ "$(remote_file stellarwp/memberdash packages/a/composer.json "$BRANCH-packages-b")" == *'"^1.6"'* ]]
+	grep -qF -- "--head $BRANCH-packages-a --title Bump stellarwp/harbor to 1.7.0 in packages/a" "$STUB_LOG"
+	grep -qF -- "--head $BRANCH-packages-b --title Bump stellarwp/harbor to 1.7.0 in packages/b" "$STUB_LOG"
+}

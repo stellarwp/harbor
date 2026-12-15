@@ -18,7 +18,10 @@
 #
 # Each repo gets a chore/bump-harbor-<version> branch (in the TEC monorepo,
 # chore/NO_TASK/bump-harbor-<version>) cut from its default branch with
-# composer.json and composer.lock updated, and a PR against the default branch. Re-running refreshes the branch and keeps the open PR.
+# composer.json and composer.lock updated, and a PR against the default
+# branch. A :path target adds the path to the branch name, so two packages in
+# one repo get two PRs; tribe-common in the TEC monorepo keeps the plain name.
+# Re-running refreshes the branch and keeps the open PR.
 #
 # Requirements: gh (authenticated with push access to every consumer repo),
 # composer, git.
@@ -30,6 +33,7 @@ set -euo pipefail
 # monorepo writes to, so the PR goes to the monorepo. Keep this in sync with
 # the "Plugins with Harbor" table in README.md.
 TEC_MONOREPO="the-events-calendar/tec-plugins-monorepo"
+TEC_COMMON="${TEC_MONOREPO}:plugins/packages/tribe-common"
 CONSUMERS=(
 	impress-org/givewp
 	stellarwp/kadence-blocks
@@ -38,7 +42,7 @@ CONSUMERS=(
 	stellarwp/learndash-core
 	stellarwp/memberdash
 	stellarwp/restrict-content-pro
-	"${TEC_MONOREPO}:plugins/packages/tribe-common"
+	"$TEC_COMMON"
 )
 
 PKG="stellarwp/harbor"
@@ -115,16 +119,26 @@ Only \`composer.json\` and \`composer.lock\` change. Run \`composer install\` to
 Opened by Harbor's update-consumers script."
 
 update_repo() {
-	local target="$1" repo="${1%%:*}" path="." dir branch="$BRANCH" title="$TITLE" body="$BODY"
+	local target="$1" repo="${1%%:*}" path="." suffix="" dir branch title="$TITLE" body="$BODY"
 	[ "$target" = "$repo" ] || path="${target#*:}"
-	dir="$TMP/${repo//\//-}"
+
+	# A package path gets its own branch and PR, so two packages in one repo
+	# never overwrite each other's pending bump.
+	if [ "$path" != "." ] && [ "$target" != "$TEC_COMMON" ]; then
+		suffix="-${path//\//-}"
+		title="${TITLE} in ${path}"
+	fi
+	branch="${BRANCH}${suffix}"
+
+	# Its own clone too, even when another target shares the repo.
+	dir="$(mktemp -d "$TMP/clone.XXXXXX")/${repo//\//-}"
 
 	# The TEC monorepo names branches and titles PRs by ticket, and asks for an
 	# OpenSpec plan and a changelog entry on every plugin change; a dependency
 	# bump has no ticket, so it opts out of both the way its manual bumps do.
 	if [ "$repo" = "$TEC_MONOREPO" ]; then
-		branch="chore/NO_TASK/bump-harbor-${VERSION}"
-		title="[NO_TASK] ${TITLE}"
+		branch="chore/NO_TASK/bump-harbor-${VERSION}${suffix}"
+		title="[NO_TASK] ${title}"
 		body="${BODY}
 
 No OpenSpec change and no changelog entry: a dependency bump with no ticket. [skip-openspec] [skip-changelog]"
