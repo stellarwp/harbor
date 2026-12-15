@@ -1,3 +1,7 @@
+### [2.0.5] 2026-12-15
+
+* Fix - Prevented the product catalog from failing to save on sites whose options table uses the older utf8 (utf8mb3) character set when the catalog contained an emoji or another 4-byte character, and backed off after a failed save, so Harbor no longer requested the catalog from the licensing portal on every request.
+
 ### [2.0.4] 2026-10-28
 
 * Fix - Harbor no longer installs a plugin or theme update on a site whose WordPress or PHP version is below the release's minimum. Update entries now carry the release's required WordPress and PHP versions from the catalog, automatic updates and update.php refuse the download, the Plugins screen says when an update needs a newer WordPress, and the Nexcess Licensing page shows the required version, links to the fix and disables the Update button.
