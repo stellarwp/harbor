@@ -96,6 +96,12 @@ remote_file() {
 	git -C "$REMOTES/${1//\//-}.git" show "${3:-$BRANCH}:$2"
 }
 
+# The branch the script picks for a package path: a readable slug plus a hash
+# of the normalized path.
+path_branch() {
+	printf '%s-%s-%s' "$BRANCH" "$1" "$(printf '%s' "$2" | git hash-object --stdin | cut -c1-8)"
+}
+
 @test "rejects a version that is not x.y.z" {
 	run "$SCRIPT" 1.7 -y impress-org/givewp
 	[ "$status" -eq 1 ]
@@ -228,12 +234,15 @@ remote_file() {
 
 	run "$SCRIPT" 1.7.0 -y stellarwp/memberdash:packages/a stellarwp/memberdash:packages/b
 	[ "$status" -eq 0 ]
-	[[ "$(remote_file stellarwp/memberdash packages/a/composer.json "$BRANCH-packages-a")" == *'"^1.7.0"'* ]]
-	[[ "$(remote_file stellarwp/memberdash packages/b/composer.json "$BRANCH-packages-a")" == *'"^1.6"'* ]]
-	[[ "$(remote_file stellarwp/memberdash packages/b/composer.json "$BRANCH-packages-b")" == *'"^1.7.0"'* ]]
-	[[ "$(remote_file stellarwp/memberdash packages/a/composer.json "$BRANCH-packages-b")" == *'"^1.6"'* ]]
-	grep -qF -- "--head $BRANCH-packages-a --title Bump stellarwp/harbor to 1.7.0 in packages/a" "$STUB_LOG"
-	grep -qF -- "--head $BRANCH-packages-b --title Bump stellarwp/harbor to 1.7.0 in packages/b" "$STUB_LOG"
+	local branch_a branch_b
+	branch_a="$(path_branch packages-a packages/a)"
+	branch_b="$(path_branch packages-b packages/b)"
+	[[ "$(remote_file stellarwp/memberdash packages/a/composer.json "$branch_a")" == *'"^1.7.0"'* ]]
+	[[ "$(remote_file stellarwp/memberdash packages/b/composer.json "$branch_a")" == *'"^1.6"'* ]]
+	[[ "$(remote_file stellarwp/memberdash packages/b/composer.json "$branch_b")" == *'"^1.7.0"'* ]]
+	[[ "$(remote_file stellarwp/memberdash packages/a/composer.json "$branch_b")" == *'"^1.6"'* ]]
+	grep -qF -- "--head $branch_a --title Bump stellarwp/harbor to 1.7.0 in packages/a" "$STUB_LOG"
+	grep -qF -- "--head $branch_b --title Bump stellarwp/harbor to 1.7.0 in packages/b" "$STUB_LOG"
 }
 
 @test "turns a package path into a valid branch name" {
@@ -249,7 +258,8 @@ remote_file() {
 
 	run "$SCRIPT" 1.7.0 -y "stellarwp/memberdash:./packages/a/."
 	[ "$status" -eq 0 ]
-	[[ "$(remote_file stellarwp/memberdash packages/a/composer.json "$BRANCH-packages-a")" == *'"^1.7.0"'* ]]
+	[[ "$(remote_file stellarwp/memberdash packages/a/composer.json "$(path_branch packages-a packages/a)")" == *'"^1.7.0"'* ]]
+	grep -qF -- "--title Bump stellarwp/harbor to 1.7.0 in packages/a " "$STUB_LOG"
 }
 
 @test "keeps the TEC monorepo branch for tribe-common written with a trailing slash" {
@@ -257,4 +267,39 @@ remote_file() {
 	run "$SCRIPT" 1.7.0 -y "$monorepo:$common/"
 	[ "$status" -eq 0 ]
 	[[ "$(remote_file "$monorepo" "$common/composer.json" chore/NO_TASK/bump-harbor-1.7.0)" == *'"^1.7.0"'* ]]
+}
+
+@test "gives paths that slug alike their own branches" {
+	local work="$TEST_DIR/work/alike"
+	git init --quiet -b main "$work"
+	for pkg in packages/a-b packages/a/b; do
+		mkdir -p "$work/$pkg"
+		printf '{"require":{"stellarwp/harbor":"^1.6"}}\n' > "$work/$pkg/composer.json"
+		printf 'locked 1.6\n' > "$work/$pkg/composer.lock"
+	done
+	git -C "$work" add .
+	git -C "$work" commit --quiet -m init
+	rm -rf "$REMOTES/stellarwp-memberdash.git"
+	git clone --quiet --bare "$work" "$REMOTES/stellarwp-memberdash.git"
+
+	run "$SCRIPT" 1.7.0 -y stellarwp/memberdash:packages/a-b stellarwp/memberdash:packages/a/b
+	[ "$status" -eq 0 ]
+	local branch_dash branch_slash
+	branch_dash="$(path_branch packages-a-b packages/a-b)"
+	branch_slash="$(path_branch packages-a-b packages/a/b)"
+	[ "$branch_dash" != "$branch_slash" ]
+	[[ "$(remote_file stellarwp/memberdash packages/a-b/composer.json "$branch_dash")" == *'"^1.7.0"'* ]]
+	[[ "$(remote_file stellarwp/memberdash packages/a/b/composer.json "$branch_dash")" == *'"^1.6"'* ]]
+	[[ "$(remote_file stellarwp/memberdash packages/a/b/composer.json "$branch_slash")" == *'"^1.7.0"'* ]]
+	[[ "$(remote_file stellarwp/memberdash packages/a-b/composer.json "$branch_slash")" == *'"^1.6"'* ]]
+}
+
+@test "keeps the plain TEC branch only for the tribe-common path itself" {
+	local monorepo=the-events-calendar/tec-plugins-monorepo
+	make_remote "$monorepo:plugins/packages-tribe/common" "^1.6"
+	run "$SCRIPT" 1.7.0 -y "$monorepo:plugins/packages-tribe/common"
+	[ "$status" -eq 0 ]
+	run ! git -C "$REMOTES/${monorepo//\//-}.git" rev-parse --verify --quiet chore/NO_TASK/bump-harbor-1.7.0
+	local branch="chore/NO_TASK/bump-harbor-1.7.0-plugins-packages-tribe-common-$(printf '%s' plugins/packages-tribe/common | git hash-object --stdin | cut -c1-8)"
+	[[ "$(remote_file "$monorepo" plugins/packages-tribe/common/composer.json "$branch")" == *'"^1.7.0"'* ]]
 }

@@ -19,8 +19,9 @@
 # Each repo gets a chore/bump-harbor-<version> branch (in the TEC monorepo,
 # chore/NO_TASK/bump-harbor-<version>) cut from its default branch with
 # composer.json and composer.lock updated, and a PR against the default
-# branch. A :path target adds the path to the branch name, so two packages in
-# one repo get two PRs; tribe-common in the TEC monorepo keeps the plain name.
+# branch. A :path target adds the path and a short hash of it to the branch
+# name, so two packages in one repo get two PRs; tribe-common in the TEC
+# monorepo keeps the plain name.
 # Re-running refreshes the branch and keeps the open PR.
 #
 # Requirements: gh (authenticated with push access to every consumer repo),
@@ -118,23 +119,40 @@ Only \`composer.json\` and \`composer.lock\` change. Run \`composer install\` to
 
 Opened by Harbor's update-consumers script."
 
-# Turns a package path into a branch-name part git always accepts: its letters
-# and digits joined by single dashes, so "./packages/a/." becomes "packages-a".
-path_slug() {
-	printf '%s' "$1" | tr -cs 'A-Za-z0-9' '-' | sed 's/^-//; s/-$//'
+# Drops empty and "." components, so "./packages//a/." becomes "packages/a"
+# and the repo root becomes "".
+normalize_path() {
+	local part out=""
+	local -a parts=()
+	[ -z "$1" ] || IFS=/ read -ra parts <<< "$1"
+	for part in ${parts[@]+"${parts[@]}"}; do
+		[ -z "$part" ] || [ "$part" = "." ] || out="${out:+$out/}$part"
+	done
+	printf '%s' "$out"
+}
+
+# A branch-name part for a package path that git accepts and no other path
+# shares: the path's letters and digits joined by dashes, for people, then a
+# hash of the path, since "packages/a-b" and "packages/a/b" read the same.
+path_branch_part() {
+	local slug hash
+	slug="$(printf '%s' "$1" | tr -cs 'A-Za-z0-9' '-' | sed 's/^-//; s/-$//')"
+	hash="$(printf '%s' "$1" | git hash-object --stdin | cut -c1-8)"
+	printf '%s' "${slug:+$slug-}${hash}"
 }
 
 update_repo() {
-	local target="$1" repo="${1%%:*}" path="." slug suffix="" dir branch title="$TITLE" body="$BODY"
-	[ "$target" = "$repo" ] || path="${target#*:}"
-	slug="$(path_slug "$path")"
+	local target="$1" repo="${1%%:*}" path="" suffix="" dir branch title="$TITLE" body="$BODY"
+	[ "$target" = "$repo" ] || path="$(normalize_path "${target#*:}")"
 
 	# A package path gets its own branch and PR, so two packages in one repo
-	# never overwrite each other's pending bump.
-	if [ -n "$slug" ] && [ "${repo}:${slug}" != "${TEC_MONOREPO}:$(path_slug "${TEC_COMMON#*:}")" ]; then
-		suffix="-${slug}"
+	# never overwrite each other's pending bump. tribe-common in the TEC
+	# monorepo keeps the plain name its manual bumps use.
+	if [ -n "$path" ] && [ "${repo}:${path}" != "$TEC_COMMON" ]; then
+		suffix="-$(path_branch_part "$path")"
 		title="${TITLE} in ${path}"
 	fi
+	[ -n "$path" ] || path="."
 	branch="${BRANCH}${suffix}"
 
 	# Its own clone too, even when another target shares the repo.
