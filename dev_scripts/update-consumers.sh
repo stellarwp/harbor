@@ -118,14 +118,21 @@ Only \`composer.json\` and \`composer.lock\` change. Run \`composer install\` to
 
 Opened by Harbor's update-consumers script."
 
+# Turns a package path into a branch-name part git always accepts: its letters
+# and digits joined by single dashes, so "./packages/a/." becomes "packages-a".
+path_slug() {
+	printf '%s' "$1" | tr -cs 'A-Za-z0-9' '-' | sed 's/^-//; s/-$//'
+}
+
 update_repo() {
-	local target="$1" repo="${1%%:*}" path="." suffix="" dir branch title="$TITLE" body="$BODY"
+	local target="$1" repo="${1%%:*}" path="." slug suffix="" dir branch title="$TITLE" body="$BODY"
 	[ "$target" = "$repo" ] || path="${target#*:}"
+	slug="$(path_slug "$path")"
 
 	# A package path gets its own branch and PR, so two packages in one repo
 	# never overwrite each other's pending bump.
-	if [ "$path" != "." ] && [ "$target" != "$TEC_COMMON" ]; then
-		suffix="-${path//\//-}"
+	if [ -n "$slug" ] && [ "${repo}:${slug}" != "${TEC_MONOREPO}:$(path_slug "${TEC_COMMON#*:}")" ]; then
+		suffix="-${slug}"
 		title="${TITLE} in ${path}"
 	fi
 	branch="${BRANCH}${suffix}"

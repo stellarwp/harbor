@@ -235,3 +235,26 @@ remote_file() {
 	grep -qF -- "--head $BRANCH-packages-a --title Bump stellarwp/harbor to 1.7.0 in packages/a" "$STUB_LOG"
 	grep -qF -- "--head $BRANCH-packages-b --title Bump stellarwp/harbor to 1.7.0 in packages/b" "$STUB_LOG"
 }
+
+@test "turns a package path into a valid branch name" {
+	local work="$TEST_DIR/work/dotted"
+	git init --quiet -b main "$work"
+	mkdir -p "$work/packages/a"
+	printf '{"require":{"stellarwp/harbor":"^1.6"}}\n' > "$work/packages/a/composer.json"
+	printf 'locked 1.6\n' > "$work/packages/a/composer.lock"
+	git -C "$work" add .
+	git -C "$work" commit --quiet -m init
+	rm -rf "$REMOTES/stellarwp-memberdash.git"
+	git clone --quiet --bare "$work" "$REMOTES/stellarwp-memberdash.git"
+
+	run "$SCRIPT" 1.7.0 -y "stellarwp/memberdash:./packages/a/."
+	[ "$status" -eq 0 ]
+	[[ "$(remote_file stellarwp/memberdash packages/a/composer.json "$BRANCH-packages-a")" == *'"^1.7.0"'* ]]
+}
+
+@test "keeps the TEC monorepo branch for tribe-common written with a trailing slash" {
+	local monorepo=the-events-calendar/tec-plugins-monorepo common=plugins/packages/tribe-common
+	run "$SCRIPT" 1.7.0 -y "$monorepo:$common/"
+	[ "$status" -eq 0 ]
+	[[ "$(remote_file "$monorepo" "$common/composer.json" chore/NO_TASK/bump-harbor-1.7.0)" == *'"^1.7.0"'* ]]
+}
