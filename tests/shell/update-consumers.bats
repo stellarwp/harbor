@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# cspell:ignore NOSYSTEM
+# cspell:ignore NOSYSTEM openspec
 
 bats_require_minimum_version 1.5.0
 
@@ -7,13 +7,18 @@ SCRIPT="$BATS_TEST_DIRNAME/../../dev_scripts/update-consumers.sh"
 BRANCH="chore/bump-harbor-1.7.0"
 
 # Creates a bare repo standing in for a consumer on GitHub, with composer.json
-# and composer.lock requiring the given Harbor constraint.
+# and composer.lock requiring the given Harbor constraint. A consumer given as
+# owner/repo:path gets them in path, and a root composer.json without Harbor.
 make_remote() {
-	local name="${1//\//-}" constraint="$2" work="$TEST_DIR/work/${1//\//-}"
+	local repo="${1%%:*}" path="." constraint="$2"
+	[ "$1" = "$repo" ] || path="${1#*:}"
+	local name="${repo//\//-}" work="$TEST_DIR/work/${repo//\//-}"
 	rm -rf "$work" "$REMOTES/$name.git"
 	git init --quiet -b main "$work"
-	printf '{"require":{"stellarwp/harbor":"%s"}}\n' "$constraint" > "$work/composer.json"
-	printf 'locked %s\n' "${constraint#^}" > "$work/composer.lock"
+	mkdir -p "$work/$path"
+	[ "$path" = "." ] || printf '{"require-dev":{}}\n' > "$work/composer.json"
+	printf '{"require":{"stellarwp/harbor":"%s"}}\n' "$constraint" > "$work/$path/composer.json"
+	printf 'locked %s\n' "${constraint#^}" > "$work/$path/composer.lock"
 	git -C "$work" add .
 	git -C "$work" commit --quiet -m init
 	git clone --quiet --bare "$work" "$REMOTES/$name.git"
@@ -65,7 +70,8 @@ SH
 
 	CONSUMERS=(
 		impress-org/givewp stellarwp/kadence-blocks stellarwp/kadence-pro stellarwp/kadence-shop-kit
-		stellarwp/learndash-core stellarwp/memberdash stellarwp/restrict-content-pro the-events-calendar/tribe-common
+		stellarwp/learndash-core stellarwp/memberdash stellarwp/restrict-content-pro
+		the-events-calendar/tec-plugins-monorepo:plugins/packages/tribe-common
 	)
 	for repo in "${CONSUMERS[@]}"; do
 		make_remote "$repo" "^1.6"
@@ -87,7 +93,7 @@ teardown() {
 }
 
 remote_file() {
-	git -C "$REMOTES/${1//\//-}.git" show "$BRANCH:$2"
+	git -C "$REMOTES/${1//\//-}.git" show "${3:-$BRANCH}:$2"
 }
 
 @test "rejects a version that is not x.y.z" {
@@ -120,7 +126,7 @@ remote_file() {
 	run "$SCRIPT" 1.7.0 --dry-run
 	[ "$status" -eq 0 ]
 	for repo in "${CONSUMERS[@]}"; do
-		[[ "$output" == *"== $repo"* ]]
+		[[ "$output" == *"== ${repo%%:*}"* ]]
 	done
 }
 
@@ -185,4 +191,24 @@ remote_file() {
 	[[ "$output" == *"impress-org/givewp: failed"* ]]
 	[[ "$output" == *"stellarwp/kadence-blocks: opened"* ]]
 	[[ "$(remote_file stellarwp/kadence-blocks composer.json)" == *'"^1.7.0"'* ]]
+}
+
+@test "bumps tribe-common in the TEC monorepo with its branch, title and skip markers" {
+	local monorepo=the-events-calendar/tec-plugins-monorepo
+	local branch=chore/NO_TASK/bump-harbor-1.7.0 common=plugins/packages/tribe-common
+	run "$SCRIPT" 1.7.0 -y "$monorepo:$common"
+	[ "$status" -eq 0 ]
+	[[ "$(remote_file "$monorepo" "$common/composer.json" "$branch")" == *'"^1.7.0"'* ]]
+	[[ "$(remote_file "$monorepo" "$common/composer.lock" "$branch")" == "locked 1.7.0" ]]
+	[[ "$(remote_file "$monorepo" composer.json "$branch")" == '{"require-dev":{}}' ]]
+	grep -qF "gh pr create -R $monorepo --head $branch --title [NO_TASK] Bump stellarwp/harbor to 1.7.0" "$STUB_LOG"
+	grep -qF "[skip-openspec] [skip-changelog]" "$STUB_LOG"
+	[[ "$output" == *"$monorepo: opened https://github.com/$monorepo/pull/1"* ]]
+}
+
+@test "fails a consumer whose path does not exist" {
+	run "$SCRIPT" 1.7.0 -y "impress-org/givewp:no/such/dir"
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"impress-org/givewp: failed"* ]]
+	run ! grep -q "gh pr" "$STUB_LOG"
 }

@@ -1,31 +1,35 @@
 #!/usr/bin/env bash
+# cspell:ignore openspec
 #
 # Opens a PR on each consumer plugin bumping its stellarwp/harbor requirement
 # to a released version. Run it from the Update Consumers workflow
 # (.github/workflows/update-consumers.yml) or locally.
 #
 # Usage:
-#   composer release:update-consumers -- [version] [-y] [--dry-run] [owner/repo ...]
-#   dev_scripts/update-consumers.sh [version] [-y] [--dry-run] [owner/repo ...]
+#   composer release:update-consumers -- [version] [-y] [--dry-run] [owner/repo[:path] ...]
+#   dev_scripts/update-consumers.sh [version] [-y] [--dry-run] [owner/repo[:path] ...]
 #     version     Release version, with or without a leading "v". Defaults to
 #                 the newest tag on origin.
 #     -y, --yes   Skip the confirmation prompt (required when there is no TTY).
 #     --dry-run   Clone and run composer, then show the diff instead of
 #                 pushing it or opening a PR. Needs no confirmation.
 #     owner/repo  Consumer repos to update. Defaults to CONSUMERS below.
+#                 Add :path when composer.json is not at the repo root.
 #
-# Each repo gets a chore/bump-harbor-<version> branch cut from its default
-# branch with composer.json and composer.lock updated, and a PR against the
-# default branch. Re-running refreshes the branch and keeps the open PR.
+# Each repo gets a chore/bump-harbor-<version> branch (in the TEC monorepo,
+# chore/NO_TASK/bump-harbor-<version>) cut from its default branch with
+# composer.json and composer.lock updated, and a PR against the default branch. Re-running refreshes the branch and keeps the open PR.
 #
 # Requirements: gh (authenticated with push access to every consumer repo),
 # composer, git.
 
 set -euo pipefail
 
-# The Events Calendar and Event Tickets consume Harbor through tribe-common
-# (their `common` submodule), so the PR goes there. Keep this in sync with
+# The Events Calendar and Event Tickets consume Harbor through tribe-common,
+# which lives in the TEC monorepo; the tribe-common repo is a mirror the
+# monorepo writes to, so the PR goes to the monorepo. Keep this in sync with
 # the "Plugins with Harbor" table in README.md.
+TEC_MONOREPO="the-events-calendar/tec-plugins-monorepo"
 CONSUMERS=(
 	impress-org/givewp
 	stellarwp/kadence-blocks
@@ -34,7 +38,7 @@ CONSUMERS=(
 	stellarwp/learndash-core
 	stellarwp/memberdash
 	stellarwp/restrict-content-pro
-	the-events-calendar/tribe-common
+	"${TEC_MONOREPO}:plugins/packages/tribe-common"
 )
 
 PKG="stellarwp/harbor"
@@ -81,8 +85,9 @@ if ! composer show --all --working-dir="$TMP" "$PKG" "$VERSION" >/dev/null 2>&1;
 fi
 
 BRANCH="chore/bump-harbor-${VERSION}"
+TITLE="Bump ${PKG} to ${VERSION}"
 
-echo "Bump ${PKG} to ^${VERSION} on branch ${BRANCH} in:"
+echo "Bump ${PKG} to ^${VERSION} in:"
 printf '  • %s\n' "${REPOS[@]}"
 
 if [ -z "$ASSUME_YES" ] && [ -z "$DRY_RUN" ]; then
@@ -110,11 +115,25 @@ Only \`composer.json\` and \`composer.lock\` change. Run \`composer install\` to
 Opened by Harbor's update-consumers script."
 
 update_repo() {
-	local repo="$1" dir="$TMP/${1//\//-}"
+	local target="$1" repo="${1%%:*}" path="." dir branch="$BRANCH" title="$TITLE" body="$BODY"
+	[ "$target" = "$repo" ] || path="${target#*:}"
+	dir="$TMP/${repo//\//-}"
+
+	# The TEC monorepo names branches and titles PRs by ticket, and asks for an
+	# OpenSpec plan and a changelog entry on every plugin change; a dependency
+	# bump has no ticket, so it opts out of both the way its manual bumps do.
+	if [ "$repo" = "$TEC_MONOREPO" ]; then
+		branch="chore/NO_TASK/bump-harbor-${VERSION}"
+		title="[NO_TASK] ${TITLE}"
+		body="${BODY}
+
+No OpenSpec change and no changelog entry: a dependency bump with no ticket. [skip-openspec] [skip-changelog]"
+	fi
 
 	gh repo clone "$repo" "$dir" -- --depth 1 --quiet
 	cd "$dir"
-	git checkout --quiet -B "$BRANCH"
+	git checkout --quiet -B "$branch"
+	cd "$path"
 
 	# -w lets Harbor's own dependencies move with it. The runner's PHP may not
 	# match the plugin's, so missing extensions and PHP upper bounds (old dev
@@ -139,29 +158,30 @@ update_repo() {
 	fi
 
 	git commit --quiet -m "chore: bump ${PKG} to ${VERSION}"
-	git push --quiet --force -u origin "$BRANCH"
+	git push --quiet --force -u origin "$branch"
 
 	local pr
-	pr="$(gh pr list -R "$repo" --head "$BRANCH" --state open --json url -q '.[0].url')"
+	pr="$(gh pr list -R "$repo" --head "$branch" --state open --json url -q '.[0].url')"
 	if [ -n "$pr" ]; then
 		echo "${repo}: refreshed ${pr}"
 		record "$repo" "refreshed ${pr}"
 	else
-		pr="$(gh pr create -R "$repo" --head "$BRANCH" \
-			--title "Bump ${PKG} to ${VERSION}" --body "$BODY")"
+		pr="$(gh pr create -R "$repo" --head "$branch" \
+			--title "$title" --body "$body")"
 		echo "${repo}: opened ${pr}"
 		record "$repo" "opened ${pr}"
 	fi
 }
 
 FAILED=()
-for repo in "${REPOS[@]}"; do
+for target in "${REPOS[@]}"; do
+	repo="${target%%:*}"
 	echo ""
 	echo "== ${repo}"
 	# Child shell so one failing repo does not stop the rest. Not `( … ) || …`:
 	# that form silently disables errexit inside the child shell.
 	set +e
-	( set -e; update_repo "$repo" )
+	( set -e; update_repo "$target" )
 	status=$?
 	set -e
 	if [ $status -ne 0 ]; then
